@@ -1,0 +1,18 @@
+title: Agentic Workflow Hub
+description: Educational patterns, workflow guides, and downloadable n8n templates for building governed agentic systems.
+url: https://uncannylabs.github.io
+baseurl: /agentic-workflow-hub
+markdown: kramdown
+permalink: pretty
+
+exclude:
+  - README.md
+  - LICENSE
+  - Gemfile
+  - Gemfile.lock
+
+defaults:
+  - scope:
+      path: ""
+    values:
+      layout: default

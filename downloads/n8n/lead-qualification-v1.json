@@ -1,0 +1,261 @@
+{
+  "name": "Lead Qualification Workflow v1",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-intake",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Lead Intake Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalize and validate lead data\nconst lead = $input.first().json.body || $input.first().json;\n\nconst normalized = {\n  name: (lead.name || '').trim(),\n  email: (lead.email || '').trim().toLowerCase(),\n  company: (lead.company || '').trim(),\n  message: (lead.message || '').trim(),\n  source: (lead.source || 'unknown').trim(),\n  submitted_at: new Date().toISOString()\n};\n\n// Basic email validation\nconst emailValid = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(normalized.email);\n\nif (!emailValid || !normalized.name || !normalized.email) {\n  normalized.valid = false;\n  normalized.rejection_reason = !emailValid ? 'invalid_email' : 'missing_required_fields';\n} else {\n  normalized.valid = true;\n}\n\nreturn [{ json: normalized }];"
+      },
+      "id": "normalize-lead",
+      "name": "Normalize Lead Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.valid }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "validation-gate",
+      "name": "Valid Lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://your-enrichment-api.com/enrich",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_API_KEY"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "email",
+              "value": "={{ $json.email }}"
+            },
+            {
+              "name": "company",
+              "value": "={{ $json.company }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "enrich-lead",
+      "name": "Enrich Lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [880, 200],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Merge enrichment data with lead data\nconst lead = $('Normalize Lead Data').first().json;\nconst enrichment = $input.first().json;\n\nconst enriched = {\n  ...lead,\n  company_size: enrichment.company_size || 'unknown',\n  industry: enrichment.industry || 'unknown',\n  funding_stage: enrichment.funding_stage || 'unknown',\n  tech_stack: enrichment.tech_stack || [],\n  linkedin_url: enrichment.linkedin_url || '',\n  enrichment_status: enrichment.error ? 'failed' : 'success'\n};\n\nreturn [{ json: enriched }];"
+      },
+      "id": "merge-enrichment",
+      "name": "Merge Enrichment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 200]
+    },
+    {
+      "parameters": {
+        "model": "claude-sonnet-4-5-20250514",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a lead scoring agent. Score inbound leads against the Ideal Customer Profile (ICP) below.\n\nICP CRITERIA (customize these):\n- Company size: 50-500 employees (ideal), 10-50 or 500-2000 (acceptable)\n- Industry: SaaS, fintech, healthtech, professional services (ideal)\n- Funding: Series A+ or profitable (ideal)\n- Signal strength: specific pain mentioned, urgency language, budget references\n- Source quality: referral > organic > paid > cold\n\nSCORING RULES:\n- Score 1-100\n- 80-100 = Hot (strong ICP fit + clear buying signals)\n- 50-79 = Warm (partial ICP fit or weak signals)\n- Below 50 = Cold (poor ICP fit or no signals)\n\nRESPOND WITH ONLY valid JSON:\n{\n  \"score\": <number>,\n  \"tier\": \"hot\" | \"warm\" | \"cold\",\n  \"reasoning\": \"<2-3 sentence explanation>\",\n  \"icp_fit\": \"strong\" | \"partial\" | \"weak\",\n  \"signal_strength\": \"strong\" | \"moderate\" | \"weak\" | \"none\"\n}"
+            },
+            {
+              "role": "user",
+              "content": "Score this lead:\n\nName: {{ $json.name }}\nEmail: {{ $json.email }}\nCompany: {{ $json.company }}\nMessage: {{ $json.message }}\nSource: {{ $json.source }}\nCompany Size: {{ $json.company_size }}\nIndustry: {{ $json.industry }}\nFunding: {{ $json.funding_stage }}\nTech Stack: {{ $json.tech_stack }}"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2,
+          "maxTokens": 300
+        }
+      },
+      "id": "score-lead",
+      "name": "Score Lead (LLM)",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1,
+      "position": [1320, 200],
+      "notes": "Replace with your preferred LLM node. Update the ICP criteria in the system prompt."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse LLM scoring response and merge with lead data\nconst lead = $('Merge Enrichment').first().json;\nconst llmResponse = $input.first().json;\n\nlet scoring;\ntry {\n  // Handle both direct JSON and text responses\n  const text = llmResponse.message?.content || llmResponse.text || JSON.stringify(llmResponse);\n  scoring = JSON.parse(text);\n} catch (e) {\n  // If LLM response isn't valid JSON, default to manual review\n  scoring = {\n    score: 0,\n    tier: 'hot',\n    reasoning: 'LLM scoring failed - flagged for manual review',\n    icp_fit: 'unknown',\n    signal_strength: 'unknown'\n  };\n}\n\nconst scored = {\n  ...lead,\n  score: scoring.score,\n  tier: scoring.tier,\n  reasoning: scoring.reasoning,\n  icp_fit: scoring.icp_fit,\n  signal_strength: scoring.signal_strength,\n  scored_at: new Date().toISOString()\n};\n\nreturn [{ json: scored }];"
+      },
+      "id": "parse-score",
+      "name": "Parse Score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1540, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.tier }}",
+              "operation": "equals",
+              "value2": "hot"
+            }
+          ]
+        }
+      },
+      "id": "route-hot",
+      "name": "Hot Lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1760, 200]
+    },
+    {
+      "parameters": {
+        "channel": "#sales-leads",
+        "text": "🔥 *Hot Lead — Human Review Required*\n\n*Name:* {{ $json.name }}\n*Company:* {{ $json.company }}\n*Score:* {{ $json.score }}/100\n*ICP Fit:* {{ $json.icp_fit }}\n*Signal:* {{ $json.signal_strength }}\n\n*Message:* {{ $json.message }}\n\n*Reasoning:* {{ $json.reasoning }}\n\n_Action required: review and approve outreach._",
+        "otherOptions": {}
+      },
+      "id": "notify-hot",
+      "name": "Notify Rep (Hot)",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1980, 100],
+      "notes": "Connect your Slack credentials. Change channel as needed."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Add to nurture sequence (warm and cold leads)\nconst lead = $input.first().json;\n\nconst nurture = {\n  ...lead,\n  action: lead.tier === 'warm' ? 'nurture_sequence' : 'long_term_list',\n  next_touch: lead.tier === 'warm' \n    ? new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString()\n    : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),\n  routed_at: new Date().toISOString()\n};\n\nreturn [{ json: nurture }];"
+      },
+      "id": "nurture-route",
+      "name": "Route to Nurture",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1980, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'received', tier: $json.tier, score: $json.score }) }}"
+      },
+      "id": "respond-success",
+      "name": "Respond Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [2200, 200]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'rejected', reason: $json.rejection_reason }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "respond-invalid",
+      "name": "Respond Invalid",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [880, 400]
+    }
+  ],
+  "connections": {
+    "Lead Intake Webhook": {
+      "main": [
+        [{ "node": "Normalize Lead Data", "type": "main", "index": 0 }]
+      ]
+    },
+    "Normalize Lead Data": {
+      "main": [
+        [{ "node": "Valid Lead?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Valid Lead?": {
+      "main": [
+        [{ "node": "Enrich Lead", "type": "main", "index": 0 }],
+        [{ "node": "Respond Invalid", "type": "main", "index": 0 }]
+      ]
+    },
+    "Enrich Lead": {
+      "main": [
+        [{ "node": "Merge Enrichment", "type": "main", "index": 0 }]
+      ]
+    },
+    "Merge Enrichment": {
+      "main": [
+        [{ "node": "Score Lead (LLM)", "type": "main", "index": 0 }]
+      ]
+    },
+    "Score Lead (LLM)": {
+      "main": [
+        [{ "node": "Parse Score", "type": "main", "index": 0 }]
+      ]
+    },
+    "Parse Score": {
+      "main": [
+        [{ "node": "Hot Lead?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Hot Lead?": {
+      "main": [
+        [{ "node": "Notify Rep (Hot)", "type": "main", "index": 0 }],
+        [{ "node": "Route to Nurture", "type": "main", "index": 0 }]
+      ]
+    },
+    "Notify Rep (Hot)": {
+      "main": [
+        [{ "node": "Respond Success", "type": "main", "index": 0 }]
+      ]
+    },
+    "Route to Nurture": {
+      "main": [
+        [{ "node": "Respond Success", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "agentic-workflow-hub"
+  },
+  "tags": [
+    { "name": "sales" },
+    { "name": "lead-qualification" },
+    { "name": "agentic-workflow-hub" }
+  ]
+}
